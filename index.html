@@ -338,17 +338,21 @@
           <h3 class="text-lg font-extrabold text-amber-400">⚡ Doctor's Live Exam Publisher &amp; Manager</h3>
           <p class="text-xs text-slate-400">أضف أو انقل أو احذف أي امتحان، أو عدّل أسماء الخانات واسم الموقع وهيظهر فوراً عند كل الطلاب!</p>
         </div>
-        <button onclick="closeAdminModal()" class="w-8 h-8 rounded-full bg-slate-800 hover:bg-slate-700 text-slate-300 font-bold">✕</button>
+        <div class="flex items-center gap-2">
+          <button onclick="logoutAdmin()" class="px-3 h-8 rounded-full bg-rose-900/60 hover:bg-rose-800 text-rose-200 text-xs font-bold">Logout</button>
+          <button onclick="closeAdminModal()" class="w-8 h-8 rounded-full bg-slate-800 hover:bg-slate-700 text-slate-300 font-bold">✕</button>
+        </div>
       </div>
 
-      <!-- Admin Lock Step (SHA-256 Encrypted Verification) -->
+      <!-- Admin Lock Step (Firebase Authentication) -->
       <div id="adminLockBox" class="space-y-3">
-        <label class="block text-xs font-bold text-slate-300">🔐 Enter Doctor Admin Password to Unlock</label>
+        <label class="block text-xs font-bold text-slate-300">🔐 Doctor Admin Login (Email &amp; Password)</label>
+        <input id="adminEmailInput" type="email" autocomplete="username" dir="ltr" placeholder="Admin Email..." class="w-full px-4 py-2.5 rounded-xl bg-slate-800 border border-slate-700 text-white text-sm focus:outline-none focus:border-amber-400" />
         <div class="flex gap-2">
-          <input id="adminPinInput" type="password" onkeydown="if(event.key==='Enter') unlockAdmin()" placeholder="Admin Password..." class="flex-1 px-4 py-2.5 rounded-xl bg-slate-800 border border-slate-700 text-white text-sm focus:outline-none focus:border-amber-400" />
-          <button id="adminUnlockBtn" onclick="unlockAdmin()" class="px-5 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-extrabold text-sm">Unlock</button>
+          <input id="adminPinInput" type="password" autocomplete="current-password" dir="ltr" onkeydown="if(event.key==='Enter') unlockAdmin()" placeholder="Admin Password..." class="flex-1 px-4 py-2.5 rounded-xl bg-slate-800 border border-slate-700 text-white text-sm focus:outline-none focus:border-amber-400" />
+          <button id="adminUnlockBtn" onclick="unlockAdmin()" class="px-5 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-extrabold text-sm">Login</button>
         </div>
-        <p id="adminPinError" class="text-xs text-rose-400 hidden">❌ Incorrect Password.</p>
+        <p id="adminPinError" class="text-xs text-rose-400 hidden">❌ Incorrect email or password.</p>
       </div>
 
       <!-- Admin Content Form -->
@@ -518,10 +522,10 @@
 
           <div class="p-4 rounded-2xl bg-slate-950 border border-emerald-500/30 space-y-3">
             <div class="flex items-center justify-between">
-              <h4 class="text-sm font-extrabold text-emerald-400">🛡️ تغيير باسورد الأدمن (تشفير SHA-256)</h4>
-              <span class="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300">غير قابل للكشف من الكود</span>
+              <h4 class="text-sm font-extrabold text-emerald-400">🛡️ تغيير باسورد الأدمن (Firebase Authentication)</h4>
+              <span class="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300">محمي بالكامل</span>
             </div>
-            <p class="text-xs text-slate-400">الباسورد بيتحول لبصمة مشفرة (<span class="font-mono text-emerald-300">SHA-256 Hash</span>) قبل الحفظ، فمستحيل أي حد يعرفه من كود الصفحة.</p>
+            <p class="text-xs text-slate-400">الباسورد محفوظ عند Firebase وليس في كود الصفحة. لو الجلسة قديمة هيطلب منك تسجل خروج وتدخل تاني قبل التغيير.</p>
             <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
               <input id="adminNewPassInput" type="password" placeholder="الباسورد الجديد..." class="px-3.5 py-2.5 rounded-xl bg-slate-800 border border-slate-700 text-sm text-white ltr" dir="ltr" />
               <input id="adminConfirmPassInput" type="password" placeholder="تأكيد الباسورد الجديد..." class="px-3.5 py-2.5 rounded-xl bg-slate-800 border border-slate-700 text-sm text-white ltr" dir="ltr" />
@@ -541,6 +545,7 @@
   <script type="module">
     import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
     import { getFirestore, collection, doc, getDoc, getDocs, setDoc, updateDoc, deleteDoc, onSnapshot, increment } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+    import { getAuth, signInWithEmailAndPassword, signOut, onAuthStateChanged, updatePassword } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
 
     const runtimeAppId = typeof __app_id !== 'undefined' ? __app_id : 'physiomaro';
     const STORAGE_APP_ID = 'physiomaro';
@@ -556,7 +561,7 @@
 
     async function getDefaultAdminHash() {
       if (!DEFAULT_ADMIN_SHA256) {
-        DEFAULT_ADMIN_SHA256 = await computeSha256Hex("56513855");
+        DEFAULT_ADMIN_SHA256 = "";
       }
       return DEFAULT_ADMIN_SHA256;
     }
@@ -628,10 +633,11 @@
       measurementId: "G-2R3GLS0MR6"
     };
 
-    let app, db;
+    let app, db, auth;
     try {
       app = initializeApp(firebaseConfig);
       db = getFirestore(app);
+      auth = getAuth(app);
     } catch (e) {
       console.error("Firebase init error:", e);
     }
@@ -1704,31 +1710,28 @@
     window.updateAdminPassword = async () => {
       const newPass = document.getElementById("adminNewPassInput").value.trim();
       const confirmPass = document.getElementById("adminConfirmPassInput").value.trim();
-      if (!newPass || newPass.length < 4) {
-        showAdminBanner("❌ الباسورد الجديد يجب أن يكون 4 أحرف/أرقام على الأقل!", true);
+      if (!newPass || newPass.length < 8) {
+        showAdminBanner("❌ الباسورد الجديد يجب أن يكون 8 أحرف/أرقام على الأقل!", true);
         return;
       }
       if (newPass !== confirmPass) {
         showAdminBanner("❌ الباسورد غير متطابق في الخانتين!", true);
         return;
       }
-      const newHash = await computeSha256Hex(newPass);
-      state.adminPassHash = newHash;
+      if (!auth || !auth.currentUser) {
+        showAdminBanner("❌ لازم تسجل دخول الأدمن الأول.", true);
+        return;
+      }
       try {
-        localStorage.setItem(CACHE_KEY_ADMIN_HASH, newHash);
-      } catch (e) {}
-      document.getElementById("adminNewPassInput").value = "";
-      document.getElementById("adminConfirmPassInput").value = "";
-
-      if (db) {
-        try {
-          await setDoc(doc(db, "artifacts", STORAGE_APP_ID, "public", "data", "site_settings", "config"), {
-            adminPassHash: newHash,
-            updatedAt: new Date().toISOString()
-          }, { merge: true });
-          showAdminBanner("✅ تم تشفير وتحديث باسورد الأدمن الجديد بنجاح!");
-        } catch (e) {
-          showAdminBanner("✅ تم الحفظ محلياً (ملاحظة السحابة: " + e.message + ")");
+        await updatePassword(auth.currentUser, newPass);
+        document.getElementById("adminNewPassInput").value = "";
+        document.getElementById("adminConfirmPassInput").value = "";
+        showAdminBanner("✅ تم تغيير باسورد الأدمن بنجاح!");
+      } catch (e) {
+        if (e && e.code === "auth/requires-recent-login") {
+          showAdminBanner("⚠️ سجّل خروج (Logout) وادخل تاني، وبعدها غيّر الباسورد.", true);
+        } else {
+          showAdminBanner("❌ تعذر تغيير الباسورد: " + (e.message || e), true);
         }
       }
     };
@@ -1783,27 +1786,58 @@
       document.getElementById("adminModal").classList.add("hidden");
     };
 
-    window.unlockAdmin = async () => {
+    function showAdminPanelUnlocked() {
+      adminUnlocked = true;
       const pinInput = document.getElementById("adminPinInput");
-      const pin = pinInput ? pinInput.value.trim() : "";
-      if (!pin) return;
+      if (pinInput) pinInput.value = "";
+      document.getElementById("adminPinError").classList.add("hidden");
+      document.getElementById("adminLockBox").classList.add("hidden");
+      document.getElementById("adminFormBox").classList.remove("hidden");
+      updateAdminCategoryOptions();
+      renderAdminPublishedList();
+      renderAdminCategoriesEditor();
+    }
 
-      const enteredHash = await computeSha256Hex(pin);
-      const defaultHash = await getDefaultAdminHash();
-      const isValid = (enteredHash === defaultHash) || (state.adminPassHash && enteredHash === state.adminPassHash);
-      if (isValid) {
-        adminUnlocked = true;
-        if (pinInput) pinInput.value = "";
-        document.getElementById("adminPinError").classList.add("hidden");
-        document.getElementById("adminLockBox").classList.add("hidden");
-        document.getElementById("adminFormBox").classList.remove("hidden");
-        updateAdminCategoryOptions();
-        renderAdminPublishedList();
-        renderAdminCategoriesEditor();
-      } else {
-        document.getElementById("adminPinError").classList.remove("hidden");
+    window.unlockAdmin = async () => {
+      const email = (document.getElementById("adminEmailInput")?.value || "").trim();
+      const pin = document.getElementById("adminPinInput")?.value || "";
+      const errEl = document.getElementById("adminPinError");
+      if (!email || !pin) return;
+      if (!auth) {
+        errEl.textContent = "❌ Firebase Auth not available.";
+        errEl.classList.remove("hidden");
+        return;
+      }
+      try {
+        const cred = await signInWithEmailAndPassword(auth, email, pin);
+        const ADMIN_EMAILS = ["menna@gmail.com", "3marking5651@gmail.com"];
+        const signedEmail = String((cred.user && cred.user.email) || "").toLowerCase();
+        if (!ADMIN_EMAILS.includes(signedEmail)) {
+          await signOut(auth);
+          errEl.textContent = "❌ This account is not an admin.";
+          errEl.classList.remove("hidden");
+          return;
+        }
+        showAdminPanelUnlocked();
+      } catch (e) {
+        errEl.textContent = "❌ Incorrect email or password.";
+        errEl.classList.remove("hidden");
       }
     };
+
+    window.logoutAdmin = async () => {
+      try { if (auth) await signOut(auth); } catch (e) {}
+      adminUnlocked = false;
+      document.getElementById("adminFormBox").classList.add("hidden");
+      document.getElementById("adminLockBox").classList.remove("hidden");
+    };
+
+    if (auth) {
+      onAuthStateChanged(auth, (user) => {
+        if (user && !adminUnlocked) adminUnlocked = true;
+        if (!user) adminUnlocked = false;
+      });
+    }
 
     window.updateAdminCategoryOptions = () => {
       const subSelect = document.getElementById("adminSubjectSelect");
