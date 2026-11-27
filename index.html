@@ -1520,6 +1520,158 @@
       render();
     };
 
+    // ---------- PDF Report (opens print dialog -> Save as PDF) ----------
+    function pdfEsc(v) {
+      return String(v === undefined || v === null ? "" : v)
+        .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;");
+    }
+
+    function buildResultsReportHtml() {
+      const exam = state.activeExam;
+      if (!exam || !Array.isArray(exam.questions)) return "";
+      const sub = SUBJECT_CONFIG[exam.subjectId] || {};
+      const total = exam.questions.length;
+      let correct = 0, wrong = 0, skipped = 0;
+      const topics = {};
+      const wrongList = [];
+
+      exam.questions.forEach((q, idx) => {
+        const st = state.answers[idx];
+        const answered = st && st.selected !== undefined;
+        const isRight = answered && st.selected === q.correctIndex;
+        if (!answered) skipped++; else if (isRight) correct++; else wrong++;
+
+        const topicKey = (q.topic || "General") + "||" + (q.lecture || "") + "||" + (q.slide || "");
+        if (!topics[topicKey]) {
+          topics[topicKey] = { topic: q.topic || "General", lecture: q.lecture || "", slide: q.slide || "", total: 0, right: 0, bad: 0, takeaway: q.takeaway || "" };
+        }
+        topics[topicKey].total++;
+        if (isRight) topics[topicKey].right++; else topics[topicKey].bad++;
+
+        if (!isRight) wrongList.push({ q, idx, answered, picked: answered ? q.options[st.selected] : null });
+      });
+
+      const pct = total ? Math.round((correct / total) * 100) : 0;
+      const verdict = pct >= 85 ? "ممتاز – جاهز للمحاضرة اللي بعدها"
+        : pct >= 70 ? "كويس – راجع النقاط الضعيفة"
+        : "محتاج مراجعة تانية للمحاضرة دي";
+
+      const weak = Object.values(topics).filter(t => t.bad > 0).sort((a, b) => b.bad - a.bad);
+      const strong = Object.values(topics).filter(t => t.bad === 0);
+
+      const weakRows = weak.map(t => `
+        <tr>
+          <td>${pdfEsc(t.topic)}</td>
+          <td>${pdfEsc([t.lecture, t.slide].filter(Boolean).join(" • ") || "—")}</td>
+          <td class="c">${t.right} / ${t.total}</td>
+          <td>${pdfEsc(t.takeaway)}</td>
+        </tr>`).join("");
+
+      const wrongBlocks = wrongList.map(({ q, idx, answered, picked }) => `
+        <div class="qbox">
+          <div class="qmeta">Q${idx + 1} • ${pdfEsc(q.topic || "")} (${pdfEsc([q.lecture, q.slide].filter(Boolean).join(" - "))})</div>
+          <div class="qtext">${pdfEsc(q.question)}</div>
+          <div class="bad">إجابتك: ${answered ? pdfEsc(picked) : "لم تجب عن السؤال"}</div>
+          <div class="good">الإجابة الصحيحة: ${pdfEsc(q.options[q.correctIndex])}</div>
+          ${q.enExplanation ? `<div class="en" dir="ltr">${pdfEsc(q.enExplanation)}</div>` : ""}
+          ${q.arExplanation ? `<div class="arx">🇪🇬 ${pdfEsc(q.arExplanation)}</div>` : ""}
+          ${q.takeaway ? `<div class="tk">الخلاصة: ${pdfEsc(q.takeaway)}</div>` : ""}
+        </div>`).join("");
+
+      const dateStr = new Date().toLocaleString("ar-EG");
+
+      return `<!DOCTYPE html>
+<html lang="ar" dir="rtl"><head><meta charset="UTF-8"><title>${pdfEsc(exam.title)} - Report</title>
+<link href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;700;800&display=swap" rel="stylesheet">
+<style>
+  @page { size: A4; margin: 14mm; }
+  * { box-sizing: border-box; }
+  body { font-family: 'Cairo', 'Segoe UI', Tahoma, sans-serif; color: #0f172a; font-size: 12px; line-height: 1.7; margin: 0; }
+  h1 { font-size: 20px; margin: 0 0 2px; }
+  h2 { font-size: 15px; margin: 18px 0 8px; padding-bottom: 4px; border-bottom: 2px solid #059669; color: #065f46; }
+  .head { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; border-bottom: 3px solid #059669; padding-bottom: 8px; }
+  .muted { color: #64748b; font-size: 11px; }
+  .score { display: flex; gap: 10px; margin: 12px 0; flex-wrap: wrap; }
+  .pill { flex: 1; min-width: 110px; text-align: center; border: 1px solid #cbd5e1; border-radius: 10px; padding: 8px; }
+  .pill b { display: block; font-size: 20px; }
+  .ok b { color: #059669; } .no b { color: #e11d48; } .sk b { color: #d97706; }
+  .verdict { background: #ecfdf5; border: 1px solid #10b981; border-radius: 10px; padding: 8px 12px; font-weight: 700; }
+  table { width: 100%; border-collapse: collapse; margin-top: 6px; }
+  th, td { border: 1px solid #cbd5e1; padding: 5px 7px; text-align: right; vertical-align: top; }
+  th { background: #f1f5f9; }
+  td.c { text-align: center; white-space: nowrap; }
+  .qbox { border: 1px solid #cbd5e1; border-radius: 10px; padding: 8px 10px; margin: 8px 0; page-break-inside: avoid; }
+  .qmeta { font-size: 10px; color: #64748b; font-weight: 700; }
+  .qtext { font-weight: 700; margin: 2px 0 4px; direction: auto; unicode-bidi: plaintext; }
+  .bad { color: #e11d48; font-weight: 700; direction: auto; unicode-bidi: plaintext; }
+  .good { color: #059669; font-weight: 700; direction: auto; unicode-bidi: plaintext; }
+  .en { margin-top: 4px; font-size: 11px; color: #334155; text-align: left; }
+  .arx { margin-top: 3px; font-size: 11.5px; color: #92400e; }
+  .tk { margin-top: 3px; font-size: 11px; font-weight: 700; color: #065f46; }
+  .strong { margin-top: 6px; color: #065f46; }
+  .foot { margin-top: 18px; text-align: center; color: #94a3b8; font-size: 10px; }
+  @media screen { body { max-width: 800px; margin: 0 auto; padding: 16px; } }
+</style></head><body>
+  <div class="head">
+    <div>
+      <h1>${pdfEsc(state.siteTitle || "Physio Matics")} — تقرير الامتحان</h1>
+      <div>${pdfEsc(exam.title)} ${sub.name ? "• " + pdfEsc(sub.name) : ""}</div>
+    </div>
+    <div class="muted">${pdfEsc(dateStr)}</div>
+  </div>
+
+  <div class="score">
+    <div class="pill"><b>${pct}%</b>النتيجة (${correct}/${total})</div>
+    <div class="pill ok"><b>${correct}</b>صحيحة</div>
+    <div class="pill no"><b>${wrong}</b>خاطئة</div>
+    <div class="pill sk"><b>${skipped}</b>بدون إجابة</div>
+  </div>
+  <div class="verdict">${verdict}</div>
+
+  <h2>📌 النقاط اللي محتاج تراجعها (حسب الأكتر أخطاء)</h2>
+  ${weak.length ? `<table>
+    <tr><th>الموضوع</th><th>المحاضرة • السلايد</th><th>صح / إجمالي</th><th>الخلاصة</th></tr>
+    ${weakRows}
+  </table>` : `<div class="verdict">مفيش نقاط ضعف، كل إجاباتك صحيحة. 🎉</div>`}
+  ${strong.length ? `<div class="strong">✅ نقاط قوتك: ${strong.map(t => pdfEsc(t.topic)).join("، ")}</div>` : ""}
+
+  <h2>❌ الأسئلة اللي اتغلط فيها أو اتسابت (${wrongList.length})</h2>
+  ${wrongBlocks || `<div class="muted">لا توجد أسئلة خاطئة.</div>`}
+
+  <div class="foot">تم إنشاء التقرير تلقائيًا من ${pdfEsc(state.siteTitle || "Physio Matics")}</div>
+</body></html>`;
+    }
+
+    window.downloadResultsPdf = () => {
+      const html = buildResultsReportHtml();
+      if (!html) return;
+      const w = window.open("", "_blank");
+      if (w) {
+        w.document.open();
+        w.document.write(html);
+        w.document.close();
+        const go = () => { try { w.focus(); w.print(); } catch (e) {} };
+        if (w.document.fonts && w.document.fonts.ready) {
+          Promise.race([w.document.fonts.ready, new Promise(r => setTimeout(r, 1500))]).then(() => setTimeout(go, 300));
+        } else {
+          setTimeout(go, 1200);
+        }
+        return;
+      }
+      // Fallback if the browser blocked the popup: print from a hidden iframe
+      const iframe = document.createElement("iframe");
+      iframe.style.cssText = "position:fixed;right:0;bottom:0;width:0;height:0;border:0;";
+      document.body.appendChild(iframe);
+      iframe.srcdoc = html;
+      iframe.onload = () => {
+        setTimeout(() => {
+          try { iframe.contentWindow.focus(); iframe.contentWindow.print(); } catch (e) {}
+          setTimeout(() => iframe.remove(), 4000);
+        }, 800);
+      };
+    };
+
     window.askDoctorTutor = () => {
       const input = document.getElementById("tutorInput");
       if (!input) return;
@@ -1810,7 +1962,7 @@
       }
       try {
         const cred = await signInWithEmailAndPassword(auth, email, pin);
-        const ADMIN_EMAILS = ["menna@gmail.com", "3marking5651@gmail.com"];
+        const ADMIN_EMAILS = ["menna@gmail.com", "3marking5651@gmail.com", "abdoadmin@gmail.com"];
         const signedEmail = String((cred.user && cred.user.email) || "").toLowerCase();
         if (!ADMIN_EMAILS.includes(signedEmail)) {
           await signOut(auth);
@@ -2590,6 +2742,9 @@
             <div class="pt-3 flex flex-wrap justify-center gap-3">
               <button onclick="goBackStep()" class="px-5 py-2.5 rounded-xl border border-current/30 font-extrabold text-xs">
                 ← رجوع للامتحان
+              </button>
+              <button onclick="downloadResultsPdf()" class="px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-extrabold text-xs ar">
+                📄 تحميل تقرير PDF
               </button>
               <button onclick="launchEmbeddedExam('${exam.id}')" class="px-5 py-2.5 rounded-xl bg-amber-500 text-slate-950 font-extrabold text-xs">
                 🔄 Retake Exam
