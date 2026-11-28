@@ -1520,16 +1520,47 @@
       render();
     };
 
-    // ---------- PDF Report (opens print dialog -> Save as PDF) ----------
+    // ---------- PDF Report (direct download, built in the browser) ----------
     function pdfEsc(v) {
       return String(v === undefined || v === null ? "" : v)
         .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
         .replace(/"/g, "&quot;");
     }
 
-    function buildResultsReportHtml() {
+    const REPORT_CSS = `
+      #rptRoot { font-family: 'Cairo','Segoe UI',Tahoma,sans-serif; color:#0f172a; font-size:13px; line-height:1.7; width:640px; background:#fff; direction:rtl; text-align:right; }
+      #rptRoot .rpt-block { padding: 2px 0; background:#fff; }
+      #rptRoot h1 { font-size:20px; margin:0 0 2px; }
+      #rptRoot h2 { font-size:16px; margin:14px 0 6px; padding-bottom:4px; border-bottom:2px solid #059669; color:#065f46; }
+      #rptRoot .head { display:flex; justify-content:space-between; align-items:flex-start; gap:12px; border-bottom:3px solid #059669; padding-bottom:8px; }
+      #rptRoot .muted { color:#64748b; font-size:11px; }
+      #rptRoot .score { display:flex; gap:8px; margin:10px 0; }
+      #rptRoot .pill { flex:1; text-align:center; border:1px solid #cbd5e1; border-radius:10px; padding:6px; font-size:11px; }
+      #rptRoot .pill b { display:block; font-size:20px; }
+      #rptRoot .ok b { color:#059669; } #rptRoot .no b { color:#e11d48; } #rptRoot .sk b { color:#d97706; }
+      #rptRoot .verdict { background:#ecfdf5; border:1px solid #10b981; border-radius:10px; padding:8px 12px; font-weight:700; }
+      #rptRoot table { width:100%; border-collapse:collapse; margin-top:4px; }
+      #rptRoot th, #rptRoot td { border:1px solid #cbd5e1; padding:5px 7px; text-align:right; vertical-align:top; font-size:12px; }
+      #rptRoot th { background:#f1f5f9; }
+      #rptRoot td.c { text-align:center; white-space:nowrap; }
+      #rptRoot .qbox { border:1px solid #cbd5e1; border-radius:10px; padding:8px 10px; margin:4px 0; }
+      #rptRoot .qmeta { font-size:11px; color:#64748b; font-weight:700; }
+      #rptRoot .qtext { font-weight:700; margin:2px 0 4px; unicode-bidi:plaintext; }
+      #rptRoot .bad { color:#e11d48; font-weight:700; unicode-bidi:plaintext; }
+      #rptRoot .good { color:#059669; font-weight:700; unicode-bidi:plaintext; }
+      #rptRoot .en { margin-top:4px; font-size:12px; color:#334155; text-align:left; direction:ltr; }
+      #rptRoot .arx { margin-top:3px; font-size:12px; color:#92400e; }
+      #rptRoot .tk { margin-top:3px; font-size:12px; font-weight:700; color:#065f46; }
+      #rptRoot .lec { border:1px solid #a7f3d0; background:#f0fdf4; border-radius:10px; padding:8px 12px; margin:4px 0; }
+      #rptRoot .lech { font-weight:800; color:#065f46; margin-bottom:2px; }
+      #rptRoot ul { margin:4px 0; padding-right:18px; }
+      #rptRoot li { margin-bottom:6px; }
+      #rptRoot .foot { margin-top:10px; text-align:center; color:#94a3b8; font-size:10px; }
+    `;
+
+    function buildReportParts() {
       const exam = state.activeExam;
-      if (!exam || !Array.isArray(exam.questions)) return "";
+      if (!exam || !Array.isArray(exam.questions)) return null;
       const sub = SUBJECT_CONFIG[exam.subjectId] || {};
       const total = exam.questions.length;
       let correct = 0, wrong = 0, skipped = 0;
@@ -1541,135 +1572,225 @@
         const answered = st && st.selected !== undefined;
         const isRight = answered && st.selected === q.correctIndex;
         if (!answered) skipped++; else if (isRight) correct++; else wrong++;
-
-        const topicKey = (q.topic || "General") + "||" + (q.lecture || "") + "||" + (q.slide || "");
-        if (!topics[topicKey]) {
-          topics[topicKey] = { topic: q.topic || "General", lecture: q.lecture || "", slide: q.slide || "", total: 0, right: 0, bad: 0, takeaway: q.takeaway || "" };
+        const key = (q.topic || "General") + "||" + (q.lecture || "") + "||" + (q.slide || "");
+        if (!topics[key]) {
+          topics[key] = { topic: q.topic || "General", lecture: q.lecture || "", slide: q.slide || "", total: 0, right: 0, bad: 0, takeaway: "" };
         }
-        topics[topicKey].total++;
-        if (isRight) topics[topicKey].right++; else topics[topicKey].bad++;
-
+        topics[key].total++;
+        if (isRight) topics[key].right++;
+        else { topics[key].bad++; if (!topics[key].takeaway && q.takeaway) topics[key].takeaway = q.takeaway; }
         if (!isRight) wrongList.push({ q, idx, answered, picked: answered ? q.options[st.selected] : null });
       });
 
       const pct = total ? Math.round((correct / total) * 100) : 0;
-      const verdict = pct >= 85 ? "ممتاز – جاهز للمحاضرة اللي بعدها"
-        : pct >= 70 ? "كويس – راجع النقاط الضعيفة"
-        : "محتاج مراجعة تانية للمحاضرة دي";
+      const verdict = pct >= 85 ? "🏆 ممتاز – جاهز للمحاضرة اللي بعدها"
+        : pct >= 70 ? "👍 كويس – راجع النقاط الضعيفة المذكورة تحت"
+        : "⚠️ محتاج مراجعة تانية للمحاضرة دي قبل ما تكمل";
 
-      const weak = Object.values(topics).filter(t => t.bad > 0).sort((a, b) => b.bad - a.bad);
-      const strong = Object.values(topics).filter(t => t.bad === 0);
-
-      const weakRows = weak.map(t => `
-        <tr>
-          <td>${pdfEsc(t.topic)}</td>
-          <td>${pdfEsc([t.lecture, t.slide].filter(Boolean).join(" • ") || "—")}</td>
-          <td class="c">${t.right} / ${t.total}</td>
-          <td>${pdfEsc(t.takeaway)}</td>
-        </tr>`).join("");
-
-      const wrongBlocks = wrongList.map(({ q, idx, answered, picked }) => `
-        <div class="qbox">
-          <div class="qmeta">Q${idx + 1} • ${pdfEsc(q.topic || "")} (${pdfEsc([q.lecture, q.slide].filter(Boolean).join(" - "))})</div>
-          <div class="qtext">${pdfEsc(q.question)}</div>
-          <div class="bad">إجابتك: ${answered ? pdfEsc(picked) : "لم تجب عن السؤال"}</div>
-          <div class="good">الإجابة الصحيحة: ${pdfEsc(q.options[q.correctIndex])}</div>
-          ${q.enExplanation ? `<div class="en" dir="ltr">${pdfEsc(q.enExplanation)}</div>` : ""}
-          ${q.arExplanation ? `<div class="arx">🇪🇬 ${pdfEsc(q.arExplanation)}</div>` : ""}
-          ${q.takeaway ? `<div class="tk">الخلاصة: ${pdfEsc(q.takeaway)}</div>` : ""}
-        </div>`).join("");
-
+      const allTopics = Object.values(topics).sort((x, y) => (y.bad / y.total) - (x.bad / x.total));
+      const weak = allTopics.filter(t => t.bad > 0);
+      const siteName = pdfEsc(state.siteTitle || "Physio Matics");
       const dateStr = new Date().toLocaleString("ar-EG");
+      const blocks = [];
 
-      return `<!DOCTYPE html>
-<html lang="ar" dir="rtl"><head><meta charset="UTF-8"><title>${pdfEsc(exam.title)} - Report</title>
-<link href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;700;800&display=swap" rel="stylesheet">
-<style>
-  @page { size: A4; margin: 14mm; }
-  * { box-sizing: border-box; }
-  body { font-family: 'Cairo', 'Segoe UI', Tahoma, sans-serif; color: #0f172a; font-size: 12px; line-height: 1.7; margin: 0; }
-  h1 { font-size: 20px; margin: 0 0 2px; }
-  h2 { font-size: 15px; margin: 18px 0 8px; padding-bottom: 4px; border-bottom: 2px solid #059669; color: #065f46; }
-  .head { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; border-bottom: 3px solid #059669; padding-bottom: 8px; }
-  .muted { color: #64748b; font-size: 11px; }
-  .score { display: flex; gap: 10px; margin: 12px 0; flex-wrap: wrap; }
-  .pill { flex: 1; min-width: 110px; text-align: center; border: 1px solid #cbd5e1; border-radius: 10px; padding: 8px; }
-  .pill b { display: block; font-size: 20px; }
-  .ok b { color: #059669; } .no b { color: #e11d48; } .sk b { color: #d97706; }
-  .verdict { background: #ecfdf5; border: 1px solid #10b981; border-radius: 10px; padding: 8px 12px; font-weight: 700; }
-  table { width: 100%; border-collapse: collapse; margin-top: 6px; }
-  th, td { border: 1px solid #cbd5e1; padding: 5px 7px; text-align: right; vertical-align: top; }
-  th { background: #f1f5f9; }
-  td.c { text-align: center; white-space: nowrap; }
-  .qbox { border: 1px solid #cbd5e1; border-radius: 10px; padding: 8px 10px; margin: 8px 0; page-break-inside: avoid; }
-  .qmeta { font-size: 10px; color: #64748b; font-weight: 700; }
-  .qtext { font-weight: 700; margin: 2px 0 4px; direction: auto; unicode-bidi: plaintext; }
-  .bad { color: #e11d48; font-weight: 700; direction: auto; unicode-bidi: plaintext; }
-  .good { color: #059669; font-weight: 700; direction: auto; unicode-bidi: plaintext; }
-  .en { margin-top: 4px; font-size: 11px; color: #334155; text-align: left; }
-  .arx { margin-top: 3px; font-size: 11.5px; color: #92400e; }
-  .tk { margin-top: 3px; font-size: 11px; font-weight: 700; color: #065f46; }
-  .strong { margin-top: 6px; color: #065f46; }
-  .foot { margin-top: 18px; text-align: center; color: #94a3b8; font-size: 10px; }
-  @media screen { body { max-width: 800px; margin: 0 auto; padding: 16px; } }
-</style></head><body>
-  <div class="head">
-    <div>
-      <h1>${pdfEsc(state.siteTitle || "Physio Matics")} — تقرير الامتحان</h1>
-      <div>${pdfEsc(exam.title)} ${sub.name ? "• " + pdfEsc(sub.name) : ""}</div>
-    </div>
-    <div class="muted">${pdfEsc(dateStr)}</div>
-  </div>
+      // 1) performance analysis
+      blocks.push({ html: `
+        <div class="head">
+          <div><h1>${siteName} — تحليل إجاباتك</h1>
+          <div>${pdfEsc(exam.title)} ${sub.name ? "• " + pdfEsc(sub.name) : ""}</div></div>
+          <div class="muted">${pdfEsc(dateStr)}</div>
+        </div>
+        <h2>📊 أولاً: تحليل أدائك</h2>
+        <div class="score">
+          <div class="pill"><b>${pct}%</b>النتيجة (${correct}/${total})</div>
+          <div class="pill ok"><b>${correct}</b>صحيحة</div>
+          <div class="pill no"><b>${wrong}</b>خاطئة</div>
+          <div class="pill sk"><b>${skipped}</b>بدون إجابة</div>
+        </div>
+        <div class="verdict">${verdict}</div>` });
 
-  <div class="score">
-    <div class="pill"><b>${pct}%</b>النتيجة (${correct}/${total})</div>
-    <div class="pill ok"><b>${correct}</b>صحيحة</div>
-    <div class="pill no"><b>${wrong}</b>خاطئة</div>
-    <div class="pill sk"><b>${skipped}</b>بدون إجابة</div>
-  </div>
-  <div class="verdict">${verdict}</div>
+      const rows = allTopics.map(t => {
+        const pc = Math.round((t.right / t.total) * 100);
+        const label = pc === 100 ? "✅ متمكن" : pc >= 60 ? "⚠️ محتاج مراجعة" : "❌ ضعيف";
+        return `<tr><td>${pdfEsc(t.topic)}</td><td>${pdfEsc([t.lecture, t.slide].filter(Boolean).join(" • ") || "—")}</td><td class="c">${t.right} / ${t.total}</td><td class="c">${pc}%</td><td class="c">${label}</td></tr>`;
+      });
+      for (let i = 0; i < rows.length; i += 10) {
+        blocks.push({ html: `<table><tr><th>الموضوع</th><th>المحاضرة • السلايد</th><th>صح / إجمالي</th><th>النسبة</th><th>التقييم</th></tr>${rows.slice(i, i + 10).join("")}</table>` });
+      }
 
-  <h2>📌 النقاط اللي محتاج تراجعها (حسب الأكتر أخطاء)</h2>
-  ${weak.length ? `<table>
-    <tr><th>الموضوع</th><th>المحاضرة • السلايد</th><th>صح / إجمالي</th><th>الخلاصة</th></tr>
-    ${weakRows}
-  </table>` : `<div class="verdict">مفيش نقاط ضعف، كل إجاباتك صحيحة. 🎉</div>`}
-  ${strong.length ? `<div class="strong">✅ نقاط قوتك: ${strong.map(t => pdfEsc(t.topic)).join("، ")}</div>` : ""}
+      // 2) wrong questions + slide explanations
+      blocks.push({ keepNext: true, html: `<h2>❌ ثانياً: الأسئلة اللي غلطت فيها وشرحها من السلايدات (${wrongList.length})</h2>` });
+      if (!wrongList.length) {
+        blocks.push({ html: `<div class="verdict">مفيش أسئلة غلط، كل إجاباتك صحيحة. 🎉</div>` });
+      }
+      wrongList.forEach(({ q, idx, answered, picked }) => {
+        blocks.push({ html: `
+          <div class="qbox">
+            <div class="qmeta">Q${idx + 1} • ${pdfEsc(q.topic || "")} — 📍 ${pdfEsc([q.lecture, q.slide].filter(Boolean).join(" • ") || "—")}</div>
+            <div class="qtext">${pdfEsc(q.question)}</div>
+            <div class="bad">إجابتك: ${answered ? pdfEsc(picked) : "لم تجب عن السؤال"}</div>
+            <div class="good">الإجابة الصحيحة: ${pdfEsc(q.options[q.correctIndex])}</div>
+            ${q.enExplanation ? `<div class="en">📘 ${pdfEsc(q.enExplanation)}</div>` : ""}
+            ${q.arExplanation ? `<div class="arx">🇪🇬 ${pdfEsc(q.arExplanation)}</div>` : ""}
+            ${q.takeaway ? `<div class="tk">💡 الخلاصة: ${pdfEsc(q.takeaway)}</div>` : ""}
+          </div>` });
+      });
 
-  <h2>❌ الأسئلة اللي اتغلط فيها أو اتسابت (${wrongList.length})</h2>
-  ${wrongBlocks || `<div class="muted">لا توجد أسئلة خاطئة.</div>`}
+      // 3) what to focus on in the slides, grouped by lecture
+      blocks.push({ keepNext: true, html: `<h2>🎯 ثالثاً: ركّز على إيه في السلايدات</h2>` });
+      const lectures = {};
+      weak.forEach(t => { const l = t.lecture || "المحاضرة"; (lectures[l] = lectures[l] || []).push(t); });
+      const lecNames = Object.keys(lectures);
+      if (!lecNames.length) {
+        blocks.push({ html: `<div class="verdict">مفيش نقاط محتاجة مراجعة، كمّل على المحاضرة اللي بعدها.</div>` });
+      }
+      lecNames.forEach(lec => {
+        blocks.push({ html: `
+          <div class="lec"><div class="lech">📖 ${pdfEsc(lec)}</div>
+            <ul>${lectures[lec].sort((x, y) => y.bad - x.bad).map(t => `
+              <li><b>${pdfEsc(t.slide || "السلايد المرتبط")}</b> — ${pdfEsc(t.topic)}
+                <span class="muted">(غلطت في ${t.bad} من ${t.total})</span>
+                ${t.takeaway ? `<div class="tk">ركّز على: ${pdfEsc(t.takeaway)}</div>` : ""}</li>`).join("")}
+            </ul></div>` });
+      });
+      blocks.push({ html: `<div class="foot">تم إنشاء التقرير تلقائيًا من ${siteName}</div>` });
 
-  <div class="foot">تم إنشاء التقرير تلقائيًا من ${pdfEsc(state.siteTitle || "Physio Matics")}</div>
-</body></html>`;
+      return { title: exam.title, blocks };
     }
 
-    window.downloadResultsPdf = () => {
-      const html = buildResultsReportHtml();
-      if (!html) return;
-      const w = window.open("", "_blank");
-      if (w) {
-        w.document.open();
-        w.document.write(html);
-        w.document.close();
-        const go = () => { try { w.focus(); w.print(); } catch (e) {} };
-        if (w.document.fonts && w.document.fonts.ready) {
-          Promise.race([w.document.fonts.ready, new Promise(r => setTimeout(r, 1500))]).then(() => setTimeout(go, 300));
-        } else {
-          setTimeout(go, 1200);
-        }
-        return;
+    const _pdfScriptPromises = {};
+    function loadScriptOnce(url) {
+      if (!_pdfScriptPromises[url]) {
+        _pdfScriptPromises[url] = new Promise((resolve, reject) => {
+          const el = document.createElement("script");
+          el.src = url;
+          el.onload = resolve;
+          el.onerror = () => { delete _pdfScriptPromises[url]; reject(new Error("Failed to load " + url)); };
+          document.head.appendChild(el);
+        });
       }
-      // Fallback if the browser blocked the popup: print from a hidden iframe
-      const iframe = document.createElement("iframe");
-      iframe.style.cssText = "position:fixed;right:0;bottom:0;width:0;height:0;border:0;";
-      document.body.appendChild(iframe);
-      iframe.srcdoc = html;
-      iframe.onload = () => {
-        setTimeout(() => {
-          try { iframe.contentWindow.focus(); iframe.contentWindow.print(); } catch (e) {}
-          setTimeout(() => iframe.remove(), 4000);
-        }, 800);
-      };
+      return _pdfScriptPromises[url];
+    }
+
+    function openReportPrintFallback(parts) {
+      const html = `<!DOCTYPE html><html lang="ar" dir="rtl"><head><meta charset="UTF-8"><title>${pdfEsc(parts.title)}</title>
+        <link href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;700;800&display=swap" rel="stylesheet">
+        <style>@page{size:A4;margin:12mm} body{margin:0} ${REPORT_CSS} #rptRoot{width:auto}</style></head>
+        <body><div id="rptRoot">${parts.blocks.map(b => `<div class="rpt-block">${b.html}</div>`).join("")}</div></body></html>`;
+      const w = window.open("", "_blank");
+      if (!w) { alert("تعذر إنشاء الملف. جرّب تفتح الموقع من متصفح Chrome وتتأكد من الاتصال بالإنترنت."); return; }
+      w.document.open(); w.document.write(html); w.document.close();
+      setTimeout(() => { try { w.focus(); w.print(); } catch (e) {} }, 1200);
+    }
+
+    window.printCustomExamFrame = () => {
+      const f = document.getElementById("customExamFrame");
+      try { f.contentWindow.focus(); f.contentWindow.print(); }
+      catch (e) { alert("افتح الصفحة على الكمبيوتر أو استخدم Ctrl+P / مشاركة ← طباعة."); }
+    };
+
+    window.downloadResultsPdf = async () => {
+      const parts = buildReportParts();
+      if (!parts) return;
+
+      const overlay = document.createElement("div");
+      overlay.style.cssText = "position:fixed;inset:0;z-index:99999;background:#0f172a;color:#fff;display:flex;align-items:center;justify-content:center;text-align:center;padding:20px;font-family:Cairo,Tahoma,sans-serif;font-size:16px;font-weight:700;";
+      overlay.innerHTML = '<div>⏳ جاري تجهيز ملف الـ PDF...<br><small id="pdfProgress" style="opacity:.7;font-weight:400"></small></div>';
+      document.body.appendChild(overlay);
+      let root = null;
+
+      try {
+        await Promise.all([
+          loadScriptOnce("https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js"),
+          loadScriptOnce("https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js")
+        ]);
+
+        // Arabic font (falls back to system fonts if blocked)
+        await new Promise(res => {
+          if (document.getElementById("rptFontLink")) return res();
+          const l = document.createElement("link");
+          l.id = "rptFontLink"; l.rel = "stylesheet";
+          l.href = "https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;700;800&display=swap";
+          l.onload = res; l.onerror = res;
+          document.head.appendChild(l);
+          setTimeout(res, 2500);
+        });
+        try {
+          await Promise.race([
+            Promise.all([document.fonts.load("400 14px Cairo", "ابج"), document.fonts.load("700 14px Cairo", "ابج")]),
+            new Promise(r => setTimeout(r, 2500))
+          ]);
+        } catch (e) {}
+
+        root = document.createElement("div");
+        root.id = "rptRoot";
+        root.setAttribute("dir", "rtl");
+        root.setAttribute("lang", "ar");
+        root.style.cssText = "position:absolute;left:0;top:0;z-index:99998;";
+        root.innerHTML = `<style>${REPORT_CSS}</style>` + parts.blocks.map(b => `<div class="rpt-block">${b.html}</div>`).join("");
+        document.body.appendChild(root);
+
+        const { jsPDF } = window.jspdf;
+        const pdf = new jsPDF({ unit: "pt", format: "a4", compress: true });
+        const pageW = pdf.internal.pageSize.getWidth();
+        const pageH = pdf.internal.pageSize.getHeight();
+        const M = 28;
+        const cw = pageW - 2 * M;
+        const maxY = pageH - M;
+
+        const els = Array.from(root.querySelectorAll(".rpt-block"));
+        const items = [];
+        for (let i = 0; i < els.length; i++) {
+          const prog = document.getElementById("pdfProgress");
+          if (prog) prog.textContent = (i + 1) + " / " + els.length;
+          const canvas = await window.html2canvas(els[i], { scale: 2, backgroundColor: "#ffffff", useCORS: true, logging: false });
+          items.push({ canvas, keepNext: !!parts.blocks[i].keepNext });
+          await new Promise(r => setTimeout(r, 0));
+        }
+
+        const hOf = c => (c.height * cw) / c.width;
+        let y = M;
+        items.forEach((it, i) => {
+          const c = it.canvas;
+          if (!c.width || !c.height) return;
+          const h = hOf(c);
+          const nextH = it.keepNext && items[i + 1] ? hOf(items[i + 1].canvas) : 0;
+
+          if (y > M && y + h + nextH > maxY) { pdf.addPage(); y = M; }
+
+          if (h <= maxY - M) {
+            pdf.addImage(c.toDataURL("image/jpeg", 0.92), "JPEG", M, y, cw, h);
+            y += h + 6;
+          } else {
+            // very tall block: slice across pages
+            if (y > M) { pdf.addPage(); y = M; }
+            const ratio = c.width / cw;
+            const slicePx = Math.floor((maxY - M) * ratio);
+            let off = 0;
+            while (off < c.height) {
+              const hPx = Math.min(slicePx, c.height - off);
+              const sc = document.createElement("canvas");
+              sc.width = c.width; sc.height = hPx;
+              sc.getContext("2d").drawImage(c, 0, off, c.width, hPx, 0, 0, c.width, hPx);
+              pdf.addImage(sc.toDataURL("image/jpeg", 0.92), "JPEG", M, y, cw, hPx / ratio);
+              off += hPx;
+              if (off < c.height) { pdf.addPage(); y = M; } else { y += hPx / ratio + 6; }
+            }
+          }
+        });
+
+        const safeName = String(parts.title || "exam").replace(/[\\/:*?"<>|]+/g, "_").trim() || "exam";
+        pdf.save(safeName + " - تحليل الإجابات.pdf");
+      } catch (err) {
+        console.error("PDF generation failed:", err);
+        if (root) { root.remove(); root = null; }
+        overlay.remove();
+        openReportPrintFallback(parts);
+        return;
+      } finally {
+        if (root) root.remove();
+        if (overlay.parentNode) overlay.remove();
+      }
     };
 
     window.askDoctorTutor = () => {
@@ -2549,6 +2670,9 @@
               <button onclick="toggleFocusMode()" class="px-3.5 py-2 rounded-xl text-xs font-extrabold border transition flex items-center gap-1.5 ${state.focusMode ? "bg-amber-500 text-slate-950 border-amber-300 shadow" : (isDark ? "bg-slate-900 text-amber-300 border-amber-500/40 hover:bg-slate-800" : "bg-amber-50 text-amber-900 border-amber-300 hover:bg-amber-100")}">
                 <span>🎯</span> <span id="focusModeBtnLabel">${state.focusMode ? "Exit Focus" : "Focus Mode"}</span>
               </button>
+              <button onclick="printCustomExamFrame()" class="px-3.5 py-2 rounded-xl text-xs font-extrabold bg-emerald-600 hover:bg-emerald-500 text-white flex items-center gap-1.5 ar">
+                <span>📄</span> <span>حفظ صفحة الامتحان/النتيجة PDF</span>
+              </button>
             </div>
             <span class="text-xs font-extrabold px-3 py-1 rounded-full" style="background:${sub.accentHex}20; color:${sub.accentHex};">
               ✨ ${exam.title}
@@ -2730,6 +2854,9 @@
       return `
         <div class="space-y-8">
           <div class="rounded-3xl p-6 sm:p-8 ${sub.cardClass} text-center space-y-4">
+            <button onclick="downloadResultsPdf()" class="w-full sm:w-auto px-6 py-3.5 rounded-2xl bg-emerald-600 hover:bg-emerald-500 text-white font-black text-sm sm:text-base shadow-lg ar">
+              📄 حمّل تحليل إجاباتك PDF (الأخطاء + الشرح + ركّز على إيه)
+            </button>
             <div class="inline-block px-4 py-1.5 rounded-full text-xs font-extrabold bg-emerald-500/20 text-emerald-500">
               ${statusBanner}
             </div>
@@ -2742,9 +2869,6 @@
             <div class="pt-3 flex flex-wrap justify-center gap-3">
               <button onclick="goBackStep()" class="px-5 py-2.5 rounded-xl border border-current/30 font-extrabold text-xs">
                 ← رجوع للامتحان
-              </button>
-              <button onclick="downloadResultsPdf()" class="px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-extrabold text-xs ar">
-                📄 تحميل تقرير PDF
               </button>
               <button onclick="launchEmbeddedExam('${exam.id}')" class="px-5 py-2.5 rounded-xl bg-amber-500 text-slate-950 font-extrabold text-xs">
                 🔄 Retake Exam
